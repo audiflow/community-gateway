@@ -18,8 +18,5 @@
     "vitest": "5.0.2",
     "wrangler": "4.141.0"
   },
-  "packageManager": "pnpm@12.8.1",
-  "dependencies": {
-    "@anthropic-ai/sdk": "0.128.0"
-  }
+  "packageManager": "pnpm@12.8.1"
 }

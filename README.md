@@ -68,6 +68,23 @@ development, use the
 
 ### D1 and secrets
 
+The top level of `wrangler.jsonc` is the production Worker (`community-gateway`); `env.dev`
+is a separate Worker, `community-gateway-dev`, with its own D1 database, served at
+https://community-gateway-dev.reedom.workers.dev. Set up the dev Worker first:
+
+```bash
+pnpm exec wrangler d1 create community-gateway-dev  # put the id into env.dev in wrangler.jsonc
+pnpm exec wrangler d1 migrations apply community-gateway-dev --remote --env dev
+pnpm exec wrangler secret put TURNSTILE_SECRET_KEY --env dev
+pnpm exec wrangler secret put IP_HASH_SALT --env dev
+pnpm exec wrangler secret put GITHUB_APP_ID --env dev
+pnpm exec wrangler secret put GITHUB_APP_INSTALLATION_ID --env dev
+pnpm exec wrangler secret put GITHUB_APP_PRIVATE_KEY --env dev
+pnpm exec wrangler deploy --env dev
+```
+
+Secrets are per Worker, so production needs its own set:
+
 ```bash
 pnpm exec wrangler d1 create community-gateway      # put the id into wrangler.jsonc
 pnpm exec wrangler d1 migrations apply community-gateway --remote

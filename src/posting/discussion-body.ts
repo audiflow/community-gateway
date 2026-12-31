@@ -1,4 +1,5 @@
-import type { Platform, ValidPost } from "../domain";
+// The `.ts` extension lets mac-triage load this file with Node's type stripping.
+import type { Platform, ValidPost } from "../domain.ts";
 
 const platformLabels: Readonly<Record<Platform, string>> = {
   ios: "iOS",

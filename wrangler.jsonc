@@ -54,9 +54,10 @@
         }
       ],
       "vars": {
-        // Cloudflare's documented always-pass test site key until the dev widget exists
-        // (hostname community-gateway-dev.reedom.workers.dev).
-        "TURNSTILE_SITE_KEY": "1x00000000000000000000AA",
+        // Site key of the dev Turnstile widget (hostname
+        // community-gateway-dev.reedom.workers.dev). Public by design; the secret key is a
+        // Worker secret.
+        "TURNSTILE_SITE_KEY": "0x4AAAAAAHK1P-lkrDhVbN7i",
         "COMMUNITY_REPOSITORY": "audiflow/community",
         "DISCUSSION_CATEGORY_SLUGS": {
           "question": "q-a",

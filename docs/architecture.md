@@ -53,14 +53,33 @@ Only `/` exists: `GET` renders the form, `POST` submits it.
 ## AI triage (outside the Worker)
 
 The Worker never calls Claude: it holds no AI key, has no review page and stores no
-drafts. Triage runs on the owner's Mac with `claude -p` (`mac-triage/`, added in a
-follow-up PR), which reads new discussions, drafts replies and keeps the drafts locally
-until the owner approves them. Keeping the model and the review queue off the Worker means
-no Claude call is tied to the 30-second `waitUntil` limit and no owner-only page has to
-be exposed and protected on the public hostname.
+drafts. Triage runs on the owner's Mac (`mac-triage/`, see its README). Keeping the model
+and the review queue off the Worker means no Claude call is tied to the 30-second
+`waitUntil` limit and no owner-only page has to be exposed and protected on the public
+hostname.
 
-Two modules stay in `src/ai/` for mac-triage to reuse, so the safety rules live in one
-tested place:
+A launchd job runs `node mac-triage/src/cli.ts run` every 5 minutes:
+
+| Step | Where | What |
+|---|---|---|
+| 1 Lock | `lock.ts` | `run.lock` in the data directory; a second run exits at once |
+| 2 List | `github.ts` `CommunityGitHub` | Newest 200 discussions of `audiflow/community` through `gh api graphql` (JSON on stdin) |
+| 3 Select | `selection.ts` | Skip `ai-triaged`, closed, locked, answered, team-authored or team-replied ones, and ones in retry backoff or past the retry cap |
+| 4 Ground | `grounding.ts` | FR and preset docs from raw.githubusercontent.com (voice commands excluded), cached on disk for an hour, ranked by keyword overlap |
+| 5 Duplicates | `duplicates.ts` | GraphQL search in the community repository with letters-and-digits terms |
+| 6 Triage | `claude.ts`, `prompt.ts` | `claude -p` without tools, MCP, user settings or customisations, from an empty temp directory, prompt on stdin; output re-validated and sanitised |
+| 7 Decide | `triage-run.ts` | `decideReply`: post now (comment with the AI label, then labels) or draft (file, labels, notification) |
+
+At most 5 Claude calls per run (subscription quota); a failure on one discussion is
+recorded in `failures.json` and retried after a gap, at most 3 times, without the
+processed label. The owner posts or discards drafts with `drafts post|discard <n>`, which
+uses `reviewedComment`. GitHub writes go through the owner's `gh` login rather than the
+Worker's App, so the App's private key stays only in the Worker's secrets (reasons in
+`mac-triage/README.md`).
+
+Two modules stay in `src/ai/` for mac-triage to import, so the safety rules live in one
+tested place. They and their imports (`domain.ts`, `posting/discussion-body.ts`) use
+`.ts` import extensions because mac-triage runs them with Node's type stripping:
 
 - `ai/triage.ts`: the kinds (`usage_question`, `bug_report`, `feature_request`,
   `preset_request`, `other`), the confidences, the `Triage` shape and `decideReply`.

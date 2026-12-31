@@ -47,9 +47,7 @@
         {
           "binding": "DB",
           "database_name": "community-gateway-dev",
-          // PLACEHOLDER: the database is not created yet. Run
-          // `pnpm exec wrangler d1 create community-gateway-dev` and put the returned id here.
-          "database_id": "00000000-0000-0000-0000-000000000000",
+          "database_id": "37e075eb-1881-4b92-b3e4-7508221499f0",
           "migrations_dir": "migrations"
         }
       ],

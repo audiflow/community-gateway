@@ -1,3 +1,4 @@
+import { type AdminServices, handleAdmin } from "./admin/admin-handler";
 import type { FormValues, Locale } from "./domain";
 import { type PostFollowUp, runFollowUps } from "./follow-up/seams";
 import { type FormNotice, renderFormPage, renderThanksPage } from "./form/pages";
@@ -24,6 +25,8 @@ export interface GatewayDeps {
   siteKey: string;
   /** Lazy so the form still renders while setup is incomplete. */
   services(): SubmissionServices;
+  /** Undefined while Cloudflare Access is not configured, which keeps /admin a 404. */
+  admin(): AdminServices | undefined;
   now(): number;
   newId(): string;
   waitUntil(promise: Promise<unknown>): void;
@@ -50,10 +53,38 @@ const securityHeaders: Readonly<Record<string, string>> = {
 
 export async function handleRequest(request: Request, deps: GatewayDeps): Promise<Response> {
   const url = new URL(request.url);
-  if (url.pathname !== "/") return new Response("Not found", { status: 404 });
+  if (url.pathname === "/admin" || url.pathname.startsWith("/admin/")) {
+    return routeAdmin(request, url, deps);
+  }
+  if (url.pathname !== "/") return notFound();
   if (request.method === "GET" || request.method === "HEAD") return showForm(request, url, deps);
   if (request.method === "POST") return submit(request, deps);
   return new Response("Method not allowed", { status: 405, headers: { Allow: "GET, HEAD, POST" } });
+}
+
+async function routeAdmin(request: Request, url: URL, deps: GatewayDeps): Promise<Response> {
+  let admin: AdminServices | undefined;
+  try {
+    admin = deps.admin();
+  } catch (error) {
+    // Half-finished setup (Access vars without ADMIN_CSRF_KEY) must not expose anything.
+    console.error("admin is misconfigured", error);
+    return notFound();
+  }
+  if (!admin) return notFound();
+  try {
+    return await handleAdmin(request, url, admin);
+  } catch (error) {
+    console.error("admin request failed", error);
+    return new Response("Service unavailable", {
+      status: 503,
+      headers: { "Cache-Control": "no-store" },
+    });
+  }
+}
+
+function notFound(): Response {
+  return new Response("Not found", { status: 404 });
 }
 
 function showForm(request: Request, url: URL, deps: GatewayDeps): Response {

@@ -26,6 +26,18 @@ export interface PostFollowUp {
   afterPublish(post: PublishedPost): Promise<void>;
 }
 
+/**
+ * Tells the owner that an AI draft waits on /admin. The email PR (Resend) implements it;
+ * until then nothing is sent and the owner checks /admin.
+ */
+export interface DraftNotifier {
+  draftCreated(draft: { draftId: string; post: PublishedPost }): Promise<void>;
+}
+
+export const silentDraftNotifier: DraftNotifier = {
+  async draftCreated() {},
+};
+
 /** Hands a preset request to audiflow-preset-curator, which opens the preset PR. */
 export interface PresetRequestHandoff {
   handOff(post: PublishedPost): Promise<void>;

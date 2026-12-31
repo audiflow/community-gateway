@@ -1,0 +1,37 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "community-gateway",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-10-10",
+  // The final form URL is undecided; the workers.dev URL serves the form until a custom
+  // domain is chosen.
+  "workers_dev": true,
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "community-gateway",
+      // PLACEHOLDER: the database is not created yet. Run
+      // `pnpm exec wrangler d1 create community-gateway` and put the returned id here.
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+  // Keeps console output (failed posts, follow-up errors) queryable after the request.
+  "observability": {
+    "enabled": true
+  },
+  "vars": {
+    // Cloudflare's documented always-pass test site key, so the form renders locally.
+    // Replace with the real site key before the first deploy.
+    "TURNSTILE_SITE_KEY": "1x00000000000000000000AA",
+    "COMMUNITY_REPOSITORY": "audiflow/community",
+    // Form category -> Discussions category slug in COMMUNITY_REPOSITORY. The slugs are
+    // provisional until the categories exist; see README.md "Discussion categories".
+    "DISCUSSION_CATEGORY_SLUGS": {
+      "question": "q-a",
+      "bug": "bug-reports",
+      "feature": "ideas",
+      "preset": "preset-requests"
+    }
+  }
+}

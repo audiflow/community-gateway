@@ -1,4 +1,3 @@
-import type { AccessIdentity, AccessVerifier } from "../src/admin/access";
 import type { DuplicateCandidate, DuplicateFinder } from "../src/ai/duplicates";
 import type { GroundingDocument, GroundingSource } from "../src/ai/grounding";
 import type { Triage, TriageInput, Triager } from "../src/ai/triage";
@@ -105,7 +104,6 @@ export function testGateway(
   const deps: GatewayDeps = {
     siteKey: "site-key-for-tests",
     services: () => services,
-    admin: () => undefined,
     now: () => options.nowMs ?? Date.UTC(2026, 11, 31, 12),
     newId: () => {
       ids += 1;
@@ -214,13 +212,5 @@ export class FakeDuplicates implements DuplicateFinder {
   async candidates(): Promise<readonly DuplicateCandidate[]> {
     if (this.outcome instanceof Error) throw this.outcome;
     return this.outcome;
-  }
-}
-
-export class FakeAccess implements AccessVerifier {
-  constructor(private readonly identity: AccessIdentity | undefined) {}
-
-  async identify(): Promise<AccessIdentity | undefined> {
-    return this.identity;
   }
 }

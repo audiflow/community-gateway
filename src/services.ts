@@ -1,19 +1,11 @@
 import Anthropic from "@anthropic-ai/sdk";
-import {
-  type AccessJwk,
-  CloudflareAccessKeys,
-  CloudflareAccessVerifier,
-  parseAccessConfig,
-} from "./admin/access";
-import type { AdminServices } from "./admin/admin-handler";
-import { CsrfTokens } from "./admin/csrf";
 import { type AiReplyServices, aiReplyFollowUp } from "./ai/ai-reply-follow-up";
 import { GitHubDiscussionSearch } from "./ai/duplicates";
 import { GitHubRawDocuments, type GroundingDocument } from "./ai/grounding";
 import { SonnetTriager } from "./ai/sonnet-triager";
 import { TtlCache } from "./cache";
 import { parseCategorySlugs, parseRepository } from "./config";
-import { ConfigurationError, requireSecret, type WorkerEnv } from "./env";
+import { requireSecret, type WorkerEnv } from "./env";
 import { silentDraftNotifier } from "./follow-up/seams";
 import type { SubmissionServices } from "./handler";
 import { GitHubAppTokenProvider } from "./posting/github-app-auth";
@@ -25,9 +17,8 @@ import { D1DraftRepository } from "./storage/draft-repository";
 import { D1PostRepository } from "./storage/post-repository";
 import { D1RateLimitStore } from "./storage/rate-limit-store";
 
-// Module scope, so these outlive a request and are shared by the isolate's requests.
+// Module scope, so it outlives a request and is shared by the isolate's requests.
 const groundingCache = new TtlCache<readonly GroundingDocument[]>();
-const accessKeysCache = new TtlCache<readonly AccessJwk[]>();
 
 // ctx.waitUntil work is cut off 30 seconds after the response, so one attempt with a
 // deadline beats retries that would be killed anyway.
@@ -67,36 +58,6 @@ export function createSubmissionServices(env: WorkerEnv): SubmissionServices {
     hashIp: createIpHasher(env.IP_HASH_SALT),
     // Email confirmation and the preset hand-off are added here in later PRs.
     followUps: [aiReplyFollowUp(aiServices)],
-  };
-}
-
-/**
- * Undefined while ACCESS_TEAM_DOMAIN or ACCESS_AUD is empty. Throws ConfigurationError
- * when Access is configured but ADMIN_CSRF_KEY is not, which the handler turns into 404.
- */
-export function createAdminServices(env: WorkerEnv): AdminServices | undefined {
-  const access = parseAccessConfig(env.ACCESS_TEAM_DOMAIN, env.ACCESS_AUD);
-  if (!access) return undefined;
-  const csrfKey = requireSecret(env.ADMIN_CSRF_KEY, "ADMIN_CSRF_KEY");
-  if (csrfKey.length < 32) {
-    throw new ConfigurationError("ADMIN_CSRF_KEY must be at least 32 characters");
-  }
-  const now = () => Date.now();
-  return {
-    access: new CloudflareAccessVerifier(
-      access,
-      new CloudflareAccessKeys(access.teamDomain, accessKeysCache, now),
-      now,
-    ),
-    csrf: new CsrfTokens(csrfKey),
-    drafts: new D1DraftRepository(env.DB),
-    commenter: () =>
-      new GitHubDiscussionPublisher(
-        githubTokens(env),
-        parseRepository(env.COMMUNITY_REPOSITORY),
-        parseCategorySlugs(env.DISCUSSION_CATEGORY_SLUGS),
-      ),
-    now,
   };
 }
 

@@ -12,8 +12,6 @@ export interface Secrets {
   GITHUB_APP_PRIVATE_KEY?: string;
   /** Claude API key for AI triage; without it the AI follow-up logs and does nothing. */
   ANTHROPIC_API_KEY?: string;
-  /** HMAC key for the /admin CSRF tokens; without it /admin stays disabled. */
-  ADMIN_CSRF_KEY?: string;
 }
 
 export type WorkerEnv = Env & Secrets;

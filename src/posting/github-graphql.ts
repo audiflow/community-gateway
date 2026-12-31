@@ -7,7 +7,7 @@ import {
 } from "./github-api";
 import type { InstallationTokenSource } from "./github-app-auth";
 
-/** GraphQL calls authenticated as the App installation; shared by posting and search. */
+/** GraphQL calls authenticated as the App installation. */
 export class GitHubGraphqlClient {
   constructor(
     private readonly tokens: InstallationTokenSource,

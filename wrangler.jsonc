@@ -32,11 +32,7 @@
       "bug": "bug-reports",
       "feature": "ideas",
       "preset": "preset-requests"
-    },
-    // Cloudflare Access application protecting /admin (see README.md "Owner review page").
-    // Empty keeps /admin a 404: nothing is exposed before Access is set up.
-    "ACCESS_TEAM_DOMAIN": "",
-    "ACCESS_AUD": ""
+    }
   },
   // A separate Worker with its own D1 database, so testing the real GitHub App and
   // Turnstile widget never mixes test posts or rate-limit rows with production. Deploy
@@ -66,9 +62,7 @@
           "bug": "bug-reports",
           "feature": "ideas",
           "preset": "preset-requests"
-        },
-        "ACCESS_TEAM_DOMAIN": "",
-        "ACCESS_AUD": ""
+        }
       }
     }
   }

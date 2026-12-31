@@ -17,26 +17,14 @@ export interface PublishedPost {
 
 /**
  * Work that runs after a post is public, off the response path (`ctx.waitUntil`). Later
- * PRs plug in here without touching the handler: AI triage and replies, email
- * subscription confirmation, and the preset request hand-off.
+ * PRs plug in here without touching the handler: email subscription confirmation and
+ * the preset request hand-off.
  */
 export interface PostFollowUp {
   /** Shown in logs when the follow-up fails. */
   readonly name: string;
   afterPublish(post: PublishedPost): Promise<void>;
 }
-
-/**
- * Tells the owner that an AI draft waits on /admin. The email PR (Resend) implements it;
- * until then nothing is sent and the owner checks /admin.
- */
-export interface DraftNotifier {
-  draftCreated(draft: { draftId: string; post: PublishedPost }): Promise<void>;
-}
-
-export const silentDraftNotifier: DraftNotifier = {
-  async draftCreated() {},
-};
 
 /** Hands a preset request to audiflow-preset-curator, which opens the preset PR. */
 export interface PresetRequestHandoff {

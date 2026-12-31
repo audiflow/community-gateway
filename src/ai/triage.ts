@@ -1,7 +1,9 @@
+/**
+ * Not imported by the Worker: AI triage runs on the owner's Mac (mac-triage, added in a
+ * follow-up PR), which reuses these kinds and the post-now rule so they stay in one
+ * reviewed place instead of being redefined in the script.
+ */
 import type { Locale } from "../domain";
-import type { PublishedPost } from "../follow-up/seams";
-import type { DuplicateCandidate } from "./duplicates";
-import type { GroundingDocument } from "./grounding";
 
 export const triageKinds = [
   "usage_question",
@@ -24,25 +26,6 @@ export interface Triage {
   reply: string;
   /** Number of an existing discussion that asks the same thing, if any. */
   duplicateOf: number | null;
-}
-
-export interface TriageInput {
-  post: PublishedPost;
-  documents: readonly GroundingDocument[];
-  candidates: readonly DuplicateCandidate[];
-}
-
-/** Classifies a post and writes the reply; tests use a fake instead of Claude. */
-export interface Triager {
-  triage(input: TriageInput): Promise<Triage>;
-}
-
-/** The model's reply was missing, malformed or off-task; nothing is posted or stored. */
-export class TriageError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "TriageError";
-  }
 }
 
 export type ReplyDecision = "post_now" | "draft";

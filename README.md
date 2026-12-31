@@ -5,9 +5,20 @@ A Cloudflare Worker serves a form; each accepted post becomes a public GitHub Di
 in the matching category, created by a GitHub App. The poster's optional email stays
 private in D1 and is never sent to GitHub.
 
-Status: form, validation, Turnstile, rate limiting and posting are implemented and tested
-with fakes. Nothing is deployed yet. AI replies, reply emails and the preset hand-off are
-planned (audiflow/community-gateway#1).
+Status: form, validation, Turnstile, rate limiting and posting run on the dev Worker. AI
+triage and replies and the owner review page (`/admin`) are implemented and tested with
+fakes. Reply emails and the preset hand-off are planned (audiflow/community-gateway#1).
+
+## AI replies
+
+After a post is public, Claude (`claude-sonnet-5-6`) classifies it, answers from the app's
+functional requirement docs and the preset docs, and checks for earlier discussions on the
+same topic. A usage question it answers with high confidence gets an AI-labelled comment
+right away; everything else becomes a draft on `/admin` for the owner to approve, edit or
+discard. Approved drafts are posted by the App with a "Reviewed by the audiflow team"
+footer and no AI label. The label wording, the footer and the "high only" rule are
+provisional. Without `ANTHROPIC_API_KEY` the AI step logs a `ConfigurationError` and
+does nothing; posting is unaffected.
 
 ## The form
 
@@ -66,6 +77,27 @@ Cloudflare's always-pass test site key) and set the secret key as a secret. For 
 development, use the
 [test keys](https://developers.cloudflare.com/turnstile/troubleshooting/testing/).
 
+### Owner review page (Cloudflare Access)
+
+`/admin` lists pending drafts. It is a 404 until both `ACCESS_TEAM_DOMAIN` and
+`ACCESS_AUD` are set and `ADMIN_CSRF_KEY` exists, so nothing is exposed before setup.
+The Worker verifies the Access JWT itself (signature against the team's keys, audience,
+issuer, expiry), so a route that Access does not cover still gets no access.
+
+1. Cloudflare dashboard > Zero Trust > Access > Applications > Add an application >
+   Self-hosted.
+2. Application domain `community-gateway-dev.reedom.workers.dev`, path `admin*` (covers
+   `/admin` and `/admin/...`). For production, add a second application for the
+   production hostname.
+3. Add a policy: Action Allow, Include > Emails > the owner's email only.
+4. Save, then copy the application's **Application Audience (AUD) Tag** into `ACCESS_AUD`
+   and the team domain (`<team>.cloudflareaccess.com`, Zero Trust > Settings > Custom
+   Pages) into `ACCESS_TEAM_DOMAIN`, both under `env.dev.vars` in `wrangler.jsonc` (and
+   the top-level `vars` for production). The team domain is a bare host name, no
+   `https://`.
+5. Set `ADMIN_CSRF_KEY` (at least 32 characters, e.g. `openssl rand -hex 32`) as a secret,
+   see below.
+
 ### D1 and secrets
 
 The top level of `wrangler.jsonc` is the production Worker (`community-gateway`); `env.dev`
@@ -80,6 +112,8 @@ pnpm exec wrangler secret put IP_HASH_SALT --env dev
 pnpm exec wrangler secret put GITHUB_APP_ID --env dev
 pnpm exec wrangler secret put GITHUB_APP_INSTALLATION_ID --env dev
 pnpm exec wrangler secret put GITHUB_APP_PRIVATE_KEY --env dev
+pnpm exec wrangler secret put ANTHROPIC_API_KEY --env dev   # optional: AI replies
+pnpm exec wrangler secret put ADMIN_CSRF_KEY --env dev      # optional: /admin, openssl rand -hex 32
 pnpm exec wrangler deploy --env dev
 ```
 
@@ -93,10 +127,14 @@ pnpm exec wrangler secret put IP_HASH_SALT            # any long random string, 
 pnpm exec wrangler secret put GITHUB_APP_ID
 pnpm exec wrangler secret put GITHUB_APP_INSTALLATION_ID
 pnpm exec wrangler secret put GITHUB_APP_PRIVATE_KEY  # contents of app-pkcs8.pem
+pnpm exec wrangler secret put ANTHROPIC_API_KEY
+pnpm exec wrangler secret put ADMIN_CSRF_KEY
 pnpm run deploy
 ```
 
-Changing `IP_HASH_SALT` resets every rate-limit counter, which is harmless.
+Changing `IP_HASH_SALT` resets every rate-limit counter, which is harmless. Changing
+`ADMIN_CSRF_KEY` only invalidates open `/admin` pages. `migrations apply` also applies
+`0002_drafts.sql` (the drafts table) to an existing database.
 
 ## Commands
 

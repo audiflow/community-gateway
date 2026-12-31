@@ -33,5 +33,38 @@
       "feature": "ideas",
       "preset": "preset-requests"
     }
+  },
+  // A separate Worker with its own D1 database, so testing the real GitHub App and
+  // Turnstile widget never mixes test posts or rate-limit rows with production. Deploy
+  // with `pnpm exec wrangler deploy --env dev`; it serves
+  // https://community-gateway-dev.reedom.workers.dev. D1 bindings and vars are not
+  // inherited by an environment, so it repeats them.
+  "env": {
+    "dev": {
+      "name": "community-gateway-dev",
+      "workers_dev": true,
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "community-gateway-dev",
+          // PLACEHOLDER: the database is not created yet. Run
+          // `pnpm exec wrangler d1 create community-gateway-dev` and put the returned id here.
+          "database_id": "00000000-0000-0000-0000-000000000000",
+          "migrations_dir": "migrations"
+        }
+      ],
+      "vars": {
+        // Cloudflare's documented always-pass test site key until the dev widget exists
+        // (hostname community-gateway-dev.reedom.workers.dev).
+        "TURNSTILE_SITE_KEY": "1x00000000000000000000AA",
+        "COMMUNITY_REPOSITORY": "audiflow/community",
+        "DISCUSSION_CATEGORY_SLUGS": {
+          "question": "q-a",
+          "bug": "bug-reports",
+          "feature": "ideas",
+          "preset": "preset-requests"
+        }
+      }
+    }
   }
 }

@@ -1,7 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { aiReplyFollowUp } from "../src/ai/ai-reply-follow-up";
+import { TriageError } from "../src/ai/triage";
 import { ConfigurationError } from "../src/env";
 import { handleRequest } from "../src/handler";
-import { FakePublisher, FakeVerifier, testGateway } from "./fakes";
+import {
+  FakeCommenter,
+  FakeDuplicates,
+  FakeGrounding,
+  FakePublisher,
+  FakeTriager,
+  FakeVerifier,
+  InMemoryDraftRepository,
+  testGateway,
+} from "./fakes";
 
 const origin = "https://community-gateway.example.workers.dev";
 
@@ -204,5 +215,43 @@ describe("POST /", () => {
       headers: { "Content-Length": String(1024 * 1024), "Content-Type": "text/plain" },
     });
     expect((await handleRequest(request, deps)).status).toBe(413);
+  });
+});
+
+describe("AI follow-up isolation", () => {
+  it("thanks the poster before triage runs, and a triage failure changes nothing", async () => {
+    const gateway = testGateway();
+    const commenter = new FakeCommenter();
+    const drafts = new InMemoryDraftRepository();
+    const triager = new FakeTriager(new TriageError("Reply is not JSON"));
+    gateway.services.followUps = [
+      aiReplyFollowUp(() => ({
+        grounding: new FakeGrounding(),
+        duplicates: new FakeDuplicates(),
+        triager,
+        commenter,
+        drafts,
+        notifier: { draftCreated: async () => {} },
+        now: () => 0,
+        newId: () => "draft-1",
+      })),
+      gateway.followUp,
+    ];
+
+    const response = await handleRequest(postForm(submission), gateway.deps);
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain("discussions/1");
+    // The response exists before the follow-ups were awaited.
+    expect(gateway.pending).toHaveLength(1);
+
+    await expect(Promise.all(gateway.pending)).resolves.toBeDefined();
+    expect(triager.inputs).toHaveLength(1);
+    expect(commenter.comments).toEqual([]);
+    expect(drafts.drafts).toEqual([]);
+    expect(gateway.followUp.seen).toHaveLength(1);
+    expect(console.error).toHaveBeenCalledWith(
+      "follow-up ai-reply failed for post post-1",
+      expect.any(TriageError),
+    );
   });
 });

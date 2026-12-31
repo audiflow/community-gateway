@@ -1,14 +1,9 @@
 import type { CategorySlugs, RepositoryRef } from "../config";
 import type { Category, CreatedDiscussion } from "../domain";
 import { ConfigurationError } from "../env";
-import {
-  type FetchLike,
-  GitHubApiError,
-  githubApi,
-  githubHeaders,
-  toGitHubError,
-} from "./github-api";
+import type { FetchLike } from "./github-api";
 import type { InstallationTokenSource } from "./github-app-auth";
+import { GitHubGraphqlClient } from "./github-graphql";
 
 export interface NewDiscussion {
   category: Category;
@@ -19,6 +14,16 @@ export interface NewDiscussion {
 /** Where posts go; the handler sees only this, so tests swap in a fake. */
 export interface DiscussionPublisher {
   createDiscussion(discussion: NewDiscussion): Promise<CreatedDiscussion>;
+}
+
+export interface PostedComment {
+  url: string;
+}
+
+/** Replies under an existing discussion (AI answers and owner-approved drafts). */
+export interface DiscussionCommenter {
+  /** `discussionId` is the GraphQL node id; `body` is Markdown, already made safe. */
+  addComment(discussionId: string, body: string): Promise<PostedComment>;
 }
 
 interface RepositoryTarget {
@@ -33,6 +38,10 @@ const repositoryQuery = `query($owner: String!, $name: String!) {
   }
 }`;
 
+const addCommentMutation = `mutation($input: AddDiscussionCommentInput!) {
+  addDiscussionComment(input: $input) { comment { url } }
+}`;
+
 const createDiscussionMutation = `mutation($input: CreateDiscussionInput!) {
   createDiscussion(input: $input) { discussion { id url } }
 }`;
@@ -42,15 +51,27 @@ const createDiscussionMutation = `mutation($input: CreateDiscussionInput!) {
  * cached for the life of this object, one request) so the config holds readable slugs
  * and renaming a category in GitHub does not need a deploy.
  */
-export class GitHubDiscussionPublisher implements DiscussionPublisher {
+export class GitHubDiscussionPublisher implements DiscussionPublisher, DiscussionCommenter {
   private target: Promise<RepositoryTarget> | undefined;
+  private readonly client: GitHubGraphqlClient;
 
   constructor(
-    private readonly tokens: InstallationTokenSource,
+    tokens: InstallationTokenSource,
     private readonly repository: RepositoryRef,
     private readonly slugs: CategorySlugs,
-    private readonly fetchFn: FetchLike = (url, init) => fetch(url, init),
-  ) {}
+    fetchFn: FetchLike = (url, init) => fetch(url, init),
+  ) {
+    this.client = new GitHubGraphqlClient(tokens, fetchFn);
+  }
+
+  async addComment(discussionId: string, body: string): Promise<PostedComment> {
+    const data = await this.client.request<{
+      addDiscussionComment?: { comment?: { url?: unknown } | null } | null;
+    }>("Add discussion comment", addCommentMutation, { input: { discussionId, body } });
+    const url = data.addDiscussionComment?.comment?.url;
+    if (typeof url !== "string") throw new Error("Add discussion comment: response has no comment");
+    return { url };
+  }
 
   async createDiscussion(discussion: NewDiscussion): Promise<CreatedDiscussion> {
     const target = await this.resolveTarget();
@@ -60,7 +81,7 @@ export class GitHubDiscussionPublisher implements DiscussionPublisher {
       const repo = `${this.repository.owner}/${this.repository.name}`;
       throw new ConfigurationError(`${repo} has no Discussions category with slug "${slug}"`);
     }
-    const data = await this.graphql<{
+    const data = await this.client.request<{
       createDiscussion?: { discussion?: { id?: unknown; url?: unknown } | null } | null;
     }>("Create discussion", createDiscussionMutation, {
       input: {
@@ -89,7 +110,7 @@ export class GitHubDiscussionPublisher implements DiscussionPublisher {
   }
 
   private async fetchTarget(): Promise<RepositoryTarget> {
-    const data = await this.graphql<{
+    const data = await this.client.request<{
       repository?: {
         id?: unknown;
         discussionCategories?: { nodes?: ({ id?: unknown; slug?: unknown } | null)[] };
@@ -110,32 +131,5 @@ export class GitHubDiscussionPublisher implements DiscussionPublisher {
       }
     }
     return { repositoryId: repository.id, categoryIds };
-  }
-
-  private async graphql<T>(
-    action: string,
-    query: string,
-    variables: Record<string, unknown>,
-  ): Promise<T> {
-    const token = await this.tokens.token();
-    const headers = githubHeaders(`Bearer ${token}`);
-    headers.set("Content-Type", "application/json");
-    const response = await this.fetchFn(`${githubApi}/graphql`, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({ query, variables }),
-    });
-    if (!response.ok) throw await toGitHubError(response, action);
-    const payload = (await response.json()) as {
-      data?: T | null;
-      errors?: { message?: unknown }[];
-    };
-    // GraphQL reports failures (missing permission, validation) with HTTP 200.
-    if (payload.errors && 0 < payload.errors.length) {
-      const messages = payload.errors.map((error) => String(error.message)).join("; ");
-      throw new GitHubApiError(`${action}: ${messages}`, response.status);
-    }
-    if (!payload.data) throw new GitHubApiError(`${action}: response has no data`, response.status);
-    return payload.data;
   }
 }

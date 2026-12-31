@@ -117,4 +117,26 @@ describe("GitHubDiscussionPublisher", () => {
       publisher.createDiscussion({ category: "bug", title: "a", body: "b" }),
     ).rejects.toThrow(/not visible/);
   });
+
+  it("adds a comment to a discussion by node id", async () => {
+    const github = fakeGitHub([
+      Response.json({
+        data: {
+          addDiscussionComment: { comment: { url: "https://github.com/c#discussioncomment-1" } },
+        },
+      }),
+    ]);
+    const publisher = new GitHubDiscussionPublisher(tokens, repository, slugs, github.fetchFn);
+    await expect(publisher.addComment("D_7", "Hello")).resolves.toEqual({
+      url: "https://github.com/c#discussioncomment-1",
+    });
+    expect(github.calls[0]?.query).toContain("addDiscussionComment");
+    expect(github.calls[0]?.variables).toEqual({ input: { discussionId: "D_7", body: "Hello" } });
+  });
+
+  it("reports a comment response without a comment", async () => {
+    const github = fakeGitHub([Response.json({ data: { addDiscussionComment: null } })]);
+    const publisher = new GitHubDiscussionPublisher(tokens, repository, slugs, github.fetchFn);
+    await expect(publisher.addComment("D_7", "Hello")).rejects.toThrow(/no comment/);
+  });
 });

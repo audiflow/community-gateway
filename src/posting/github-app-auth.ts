@@ -1,3 +1,4 @@
+import { encodeBase64Url } from "../base64url";
 import { ConfigurationError } from "../env";
 import { type FetchLike, githubApi, githubHeaders, toGitHubError } from "./github-api";
 
@@ -29,7 +30,7 @@ export async function createAppJwt(
     key,
     new TextEncoder().encode(signingInput),
   );
-  return `${signingInput}.${base64Url(new Uint8Array(signature))}`;
+  return `${signingInput}.${encodeBase64Url(new Uint8Array(signature))}`;
 }
 
 export interface InstallationTokenSource {
@@ -88,11 +89,5 @@ async function importPrivateKey(pem: string): Promise<CryptoKey> {
 }
 
 function encodeJson(value: unknown): string {
-  return base64Url(new TextEncoder().encode(JSON.stringify(value)));
-}
-
-function base64Url(bytes: Uint8Array): string {
-  let binary = "";
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  return encodeBase64Url(new TextEncoder().encode(JSON.stringify(value)));
 }

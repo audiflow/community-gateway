@@ -1,9 +1,9 @@
 /**
- * Not imported by the Worker: AI triage runs on the owner's Mac (mac-triage, added in a
- * follow-up PR), which reuses these kinds and the post-now rule so they stay in one
- * reviewed place instead of being redefined in the script.
+ * Not imported by the Worker: AI triage runs on the owner's Mac (`mac-triage/`), which
+ * reuses these kinds and the post-now rule so they stay in one reviewed place instead of
+ * being redefined in the script. Imports carry `.ts` extensions for Node's type stripping.
  */
-import type { Locale } from "../domain";
+import type { Locale } from "../domain.ts";
 
 export const triageKinds = [
   "usage_question",

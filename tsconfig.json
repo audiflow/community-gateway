@@ -10,6 +10,8 @@
     "exactOptionalPropertyTypes": true,
     "noImplicitOverride": true,
     "isolatedModules": true,
+    // src/ai and its imports use explicit .ts extensions so mac-triage can run them in Node.
+    "allowImportingTsExtensions": true,
     "skipLibCheck": true,
     "noEmit": true
   },

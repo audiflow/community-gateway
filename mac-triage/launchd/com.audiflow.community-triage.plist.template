@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Template for the mac-triage launchd job. Render it with
+  node mac-triage/src/launchd.ts > ~/Library/LaunchAgents/com.audiflow.community-triage.plist
+  which fills in the placeholders (see mac-triage/README.md).
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.audiflow.community-triage</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>__NODE__</string>
+    <string>__CLI__</string>
+    <string>run</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>__WORKING_DIRECTORY__</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <!-- launchd starts jobs with a minimal PATH; node, claude and gh must be found. -->
+    <key>PATH</key>
+    <string>__PATH__</string>
+    <key>LANG</key>
+    <string>en_US.UTF-8</string>
+  </dict>
+  <!-- Every 5 minutes; a run that finds nothing new makes no Claude call. -->
+  <key>StartInterval</key>
+  <integer>300</integer>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>StandardOutPath</key>
+  <string>__LOG_DIR__/triage.log</string>
+  <key>StandardErrorPath</key>
+  <string>__LOG_DIR__/triage.err.log</string>
+</dict>
+</plist>

@@ -1,11 +1,12 @@
 /**
- * Not imported by the Worker: AI triage runs on the owner's Mac (mac-triage, added in a
- * follow-up PR), which reuses these rules for every comment it posts through GitHub. They
- * stay here, tested, because they are the safety boundary between model output and a
- * public discussion.
+ * Not imported by the Worker: AI triage runs on the owner's Mac (`mac-triage/`), which
+ * reuses these rules for every comment it posts through GitHub. They stay here, tested,
+ * because they are the safety boundary between model output and a public discussion.
+ * Imports carry `.ts` extensions because mac-triage runs this file directly with Node's
+ * type stripping, which does not guess extensions.
  */
-import type { Locale } from "../domain";
-import { defuseMentions } from "../posting/discussion-body";
+import type { Locale } from "../domain.ts";
+import { defuseMentions } from "../posting/discussion-body.ts";
 
 /** Longest reply accepted from the model, in code points; longer means it went off-task. */
 export const maxReplyLength = 4000;

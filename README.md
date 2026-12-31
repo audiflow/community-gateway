@@ -11,10 +11,14 @@ Reply emails and the preset hand-off are planned (audiflow/community-gateway#1).
 ## AI triage
 
 The Worker does not call Claude and needs no AI key. Triage and reply drafts run
-separately on the owner's Mac with `claude -p`, in `mac-triage/` (coming in a follow-up
-PR); drafts stay on the Mac until the owner approves them. The reply safety rules
-(`src/ai/reply-text.ts`) and the triage kinds and post-now rule (`src/ai/triage.ts`) stay
-in this repository, tested, for mac-triage to reuse.
+separately on the owner's Mac: [`mac-triage/`](mac-triage/README.md) is a launchd job that
+calls `claude -p` (no tools, the owner's subscription) for every new discussion in
+`audiflow/community`, posts high-confidence usage answers under an AI label, and keeps
+everything else as a local draft that the owner posts or discards from the terminal. It
+writes to GitHub through the owner's `gh` login. The reply safety rules
+(`src/ai/reply-text.ts`) and the triage kinds and post-now rule (`src/ai/triage.ts`) live
+in `src/ai/`, tested, and mac-triage imports them. Setup, labels, the launchd commands and
+how to stop it are in [mac-triage/README.md](mac-triage/README.md).
 
 ## The form
 
@@ -109,8 +113,8 @@ Changing `IP_HASH_SALT` resets every rate-limit counter, which is harmless.
 
 | Command | Purpose |
 |---|---|
-| `pnpm test` | Unit and handler tests (vitest, fakes only) |
-| `pnpm run typecheck` | Worker and test type checks |
+| `pnpm test` | Unit and handler tests, mac-triage included (vitest, fakes only) |
+| `pnpm run typecheck` | Worker, test and mac-triage type checks |
 | `pnpm run lint` | Biome lint and format check |
 | `pnpm run format` | Biome format |
 | `pnpm run dev` | Local Worker via `wrangler dev` |

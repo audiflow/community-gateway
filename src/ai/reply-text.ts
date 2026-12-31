@@ -1,9 +1,15 @@
+/**
+ * Not imported by the Worker: AI triage runs on the owner's Mac (mac-triage, added in a
+ * follow-up PR), which reuses these rules for every comment it posts through GitHub. They
+ * stay here, tested, because they are the safety boundary between model output and a
+ * public discussion.
+ */
 import type { Locale } from "../domain";
 import { defuseMentions } from "../posting/discussion-body";
 
 /** Longest reply accepted from the model, in code points; longer means it went off-task. */
 export const maxReplyLength = 4000;
-/** Longest owner-edited reply accepted by /admin, in code points. */
+/** Longest owner-edited reply accepted for posting, in code points. */
 export const maxReviewedReplyLength = 20_000;
 
 /**

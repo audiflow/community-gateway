@@ -16,16 +16,6 @@ export interface DiscussionPublisher {
   createDiscussion(discussion: NewDiscussion): Promise<CreatedDiscussion>;
 }
 
-export interface PostedComment {
-  url: string;
-}
-
-/** Replies under an existing discussion (AI answers and owner-approved drafts). */
-export interface DiscussionCommenter {
-  /** `discussionId` is the GraphQL node id; `body` is Markdown, already made safe. */
-  addComment(discussionId: string, body: string): Promise<PostedComment>;
-}
-
 interface RepositoryTarget {
   repositoryId: string;
   categoryIds: ReadonlyMap<string, string>;
@@ -38,10 +28,6 @@ const repositoryQuery = `query($owner: String!, $name: String!) {
   }
 }`;
 
-const addCommentMutation = `mutation($input: AddDiscussionCommentInput!) {
-  addDiscussionComment(input: $input) { comment { url } }
-}`;
-
 const createDiscussionMutation = `mutation($input: CreateDiscussionInput!) {
   createDiscussion(input: $input) { discussion { id url } }
 }`;
@@ -51,7 +37,7 @@ const createDiscussionMutation = `mutation($input: CreateDiscussionInput!) {
  * cached for the life of this object, one request) so the config holds readable slugs
  * and renaming a category in GitHub does not need a deploy.
  */
-export class GitHubDiscussionPublisher implements DiscussionPublisher, DiscussionCommenter {
+export class GitHubDiscussionPublisher implements DiscussionPublisher {
   private target: Promise<RepositoryTarget> | undefined;
   private readonly client: GitHubGraphqlClient;
 
@@ -62,15 +48,6 @@ export class GitHubDiscussionPublisher implements DiscussionPublisher, Discussio
     fetchFn: FetchLike = (url, init) => fetch(url, init),
   ) {
     this.client = new GitHubGraphqlClient(tokens, fetchFn);
-  }
-
-  async addComment(discussionId: string, body: string): Promise<PostedComment> {
-    const data = await this.client.request<{
-      addDiscussionComment?: { comment?: { url?: unknown } | null } | null;
-    }>("Add discussion comment", addCommentMutation, { input: { discussionId, body } });
-    const url = data.addDiscussionComment?.comment?.url;
-    if (typeof url !== "string") throw new Error("Add discussion comment: response has no comment");
-    return { url };
   }
 
   async createDiscussion(discussion: NewDiscussion): Promise<CreatedDiscussion> {

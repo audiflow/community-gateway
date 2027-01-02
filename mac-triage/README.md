@@ -12,7 +12,9 @@ Every five minutes the job:
 2. Loads the grounding documents (the audiflow FR docs and the preset docs, from
    raw.githubusercontent.com, cached on disk for an hour) and searches the forum for
    possible duplicates.
-3. Calls `claude -p` once per discussion, at most 5 times per run.
+3. Calls `claude -p` twice per discussion (see
+   [How documents are chosen](#how-documents-are-chosen)), at most 10 calls (5
+   discussions) per run.
 4. Validates the answer and decides with `decideReply` (`src/ai/triage.ts`):
    - **Usage question, high confidence**: posts the answer as a comment, prefixed with the
      AI label (`aiAnswerComment`), then adds `ai-triaged`, the kind label and
@@ -46,7 +48,7 @@ gh auth status
 claude auth status
 
 # 3. Try one run without writing anything (calls Claude, prints the decisions)
-node mac-triage/src/cli.ts run --dry-run --max-calls 1
+node mac-triage/src/cli.ts run --dry-run --max-calls 2
 
 # 4. Install the launchd job
 mkdir -p ~/Library/Logs/audiflow-community-triage
@@ -77,6 +79,8 @@ launchctl kickstart gui/$(id -u)/com.audiflow.community-triage  # run once now (
 
 ```
 node mac-triage/src/cli.ts run [--max-calls <n>] [--dry-run]
+node mac-triage/src/cli.ts triage <number> --dry-run
+node mac-triage/src/cli.ts triage --stdin --dry-run
 node mac-triage/src/cli.ts drafts list [--pending]
 node mac-triage/src/cli.ts drafts post <number> [--stdin]
 node mac-triage/src/cli.ts drafts discard <number>
@@ -86,6 +90,15 @@ node mac-triage/src/cli.ts failures clear <number>
 
 All take `--data-dir <dir>` (default `~/Library/Application Support/audiflow-community-triage`).
 
+- `run --max-calls <n>` counts `claude -p` calls, two per discussion, so `n` must be at
+  least 2.
+- `triage <n> --dry-run` triages one discussion whatever its labels or skip rules, and
+  `triage --stdin --dry-run` does the same for a post read from stdin as
+  `{"title": "...", "body": "..."}`. Both make the same two Claude calls as a run and
+  print the selected document ids, kind, confidence, language, the decision (`post_now`
+  or `draft`) and the reply; they write nothing to GitHub, drafts or failure records and
+  take no lock. `--dry-run` is required. Use it to check a prompt or document change:
+  `echo '{"title":"Sleep timer","body":"How do I stop at the end of the episode?"}' | node mac-triage/src/cli.ts triage --stdin --dry-run`.
 - `drafts list` prints the drafts as JSON and changes nothing.
 - `drafts post <n>` posts the draft as a comment with the "Reviewed by the audiflow team"
   footer (`reviewedComment`, no AI label) and marks the draft posted. With `--stdin`, the
@@ -115,11 +128,36 @@ Form posts are created by the Worker's GitHub App, whose association is `NONE`, 
 are triaged like posts made on GitHub. Up to 200 of the newest discussions are looked at
 per run; the newest are triaged first.
 
+## How documents are chosen
+
+The documentation is in English, while posts can be in any language, so documents are
+chosen by Claude rather than by matching words (which found nothing in common between a
+Japanese post and the English docs, and sent the wrong ones).
+
+1. **Selection call.** A small `claude -p` call, with the same flags, environment, empty
+   directory and stdin as the answer call and its own short system prompt, gets a table
+   of contents and the post. The table lists every document's id (such as
+   `audiflow/docs/fr/09-sleep-timer`), title, opening summary and `##`/`###` headings,
+   without frontmatter. Its JSON schema allows only an enum of the known ids, at most 4
+   (`maxSelectedDocuments`), and the reply is checked again (`parseSelection`). If the
+   call fails or names nothing, the run logs it and falls back to
+   `01-app-foundation` and the preset overview (`fallbackDocumentIds`); it is not a
+   failure of the discussion.
+2. **Answer call.** Gets the full text of the selected documents, most relevant first, up
+   to 40,000 characters each (`perDocumentMaxChars`; the largest FR doc is ~29k) and
+   80,000 in total (`groundingBudgetChars`, ~20-25k tokens), plus the table of contents of
+   all documents so Claude knows what exists.
+
+The log line `documents_selected` records the ids sent and whether the fallback was used.
+
 ## Limits and failures
 
-- **Calls per run**: at most 5 (`defaultMaxClaudeCallsPerRun`), so a burst of posts or a
-  spam wave uses at most 60 calls an hour of the subscription. The rest wait for the next
-  run. `--max-calls` overrides it for a manual run.
+- **Calls per run**: at most 10 `claude -p` calls (`defaultMaxClaudeCallsPerRun`). Each
+  discussion takes two (`claudeCallsPerPost`: the small selection call and the answer
+  call), so a run triages at most 5 discussions, and a burst of posts or a spam wave uses
+  at most 120 calls an hour of the subscription, 60 of them answer calls. A discussion is
+  started only when both its calls fit; the rest wait for the next run. `--max-calls`
+  overrides the cap for a manual run.
 - **Lock**: `run.lock` in the data directory keeps two runs (launchd and a manual one)
   from triaging the same discussion twice. A lock whose process is gone, or older than 30
   minutes, is taken over.

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { ClaudeCliTriager, claudeEnvironment } from "./claude.ts";
 import {
+  claudeCallsPerPost,
   communityRepository,
   dataPaths,
   defaultDataDir,
@@ -15,12 +16,17 @@ import { errorMessage } from "./json.ts";
 import { acquireLock, processIsAlive } from "./lock.ts";
 import { OsascriptNotifier } from "./notify.ts";
 import { SpawnRunner } from "./runner.ts";
-import { type LogEvent, runTriage } from "./triage-run.ts";
+import { type LogEvent, postFromInput, runTriage, triageOne } from "./triage-run.ts";
 
 const usage = `Usage: node mac-triage/src/cli.ts [--data-dir <dir>] <command>
 
 Commands:
-  run [--max-calls <n>] [--dry-run]   Triage unprocessed discussions (what launchd runs)
+  run [--max-calls <n>] [--dry-run]   Triage unprocessed discussions (what launchd runs);
+                                      <n> counts claude -p calls, two per discussion
+  triage <number> --dry-run           Triage one discussion and print the result, whatever
+                                      its labels; writes nothing
+  triage --stdin --dry-run            The same for a post read from stdin as JSON
+                                      {"title": "...", "body": "..."}
   drafts list [--pending]             Print drafts as JSON (read only)
   drafts post <number> [--stdin]      Post a draft as a reviewed comment; --stdin replaces its text
   drafts discard <number>             Mark a draft discarded (nothing is written to GitHub)
@@ -37,11 +43,15 @@ export class UsageError extends Error {
 
 export type Command =
   | { name: "run"; maxCalls: number; dryRun: boolean }
+  | { name: "triage"; source: TriageSource }
   | { name: "drafts-list"; pendingOnly: boolean }
   | { name: "drafts-post"; number: number; fromStdin: boolean }
   | { name: "drafts-discard"; number: number }
   | { name: "failures-list" }
   | { name: "failures-clear"; number: number };
+
+/** Where the `triage` command's post comes from. */
+export type TriageSource = { kind: "discussion"; number: number } | { kind: "stdin" };
 
 export interface ParsedArgs {
   dataDir: string;
@@ -68,10 +78,28 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
       if (index !== -1) {
         maxCalls = positiveInteger(rest[index + 1], "--max-calls");
         positional.splice(positional.indexOf(rest[index + 1] ?? ""), 1);
+        // Below one post's worth of calls nothing could ever be triaged.
+        if (maxCalls < claudeCallsPerPost) {
+          throw new UsageError(`--max-calls must be at least ${claudeCallsPerPost}`);
+        }
       }
       expectOnly(flags, ["--max-calls", "--dry-run"]);
       expectCount(positional, 0);
       return { dataDir, command: { name: "run", maxCalls, dryRun: flags.has("--dry-run") } };
+    }
+    case "triage": {
+      const [numberArg, ...extra] = positional;
+      expectOnly(flags, ["--dry-run", "--stdin"]);
+      expectCount(extra, 0);
+      // Only the dry run exists: posting without the run's skip rules could answer a post
+      // twice or answer the team's own announcement.
+      if (!flags.has("--dry-run")) throw new UsageError("triage needs --dry-run");
+      if (flags.has("--stdin")) {
+        expectCount(numberArg === undefined ? [] : [numberArg], 0);
+        return { dataDir, command: { name: "triage", source: { kind: "stdin" } } };
+      }
+      const number = positiveInteger(numberArg, "number");
+      return { dataDir, command: { name: "triage", source: { kind: "discussion", number } } };
     }
     case "drafts": {
       const [action, numberArg, ...extra] = positional;
@@ -156,6 +184,13 @@ async function main(argv: readonly string[]): Promise<number> {
   const github = new GhCliGitHub(runner, communityRepository);
   const drafts = new DraftStore(paths.drafts);
   const failures = new FailureStore(paths.failures);
+  const triager = () => new ClaudeCliTriager(runner, { env: claudeEnvironment(process.env) });
+  const grounding = () =>
+    new DiskCachedGrounding({
+      cachePath: paths.groundingCache,
+      now: () => Date.now(),
+      log: (message) => logLine({ event: "grounding", message }),
+    });
   switch (command.name) {
     case "run": {
       const lock = acquireLock(paths.lock, {
@@ -171,12 +206,8 @@ async function main(argv: readonly string[]): Promise<number> {
         const report = await runTriage(
           {
             github,
-            triager: new ClaudeCliTriager(runner, { env: claudeEnvironment(process.env) }),
-            grounding: new DiskCachedGrounding({
-              cachePath: paths.groundingCache,
-              now: () => Date.now(),
-              log: (message) => logLine({ event: "grounding", message }),
-            }),
+            triager: triager(),
+            grounding: grounding(),
             drafts,
             failures,
             notifier: new OsascriptNotifier(runner),
@@ -200,6 +231,32 @@ async function main(argv: readonly string[]): Promise<number> {
       } finally {
         lock.release();
       }
+    }
+    case "triage": {
+      // No lock: nothing is written, so a concurrent launchd run is not disturbed.
+      const outcome = await triageOne(
+        {
+          github,
+          triager: triager(),
+          grounding: grounding(),
+          log: logLine,
+        },
+        command.source.kind === "stdin"
+          ? postFromInput(await readStdin())
+          : await github.getDiscussion(command.source.number),
+      );
+      print({
+        number: outcome.number,
+        documents: outcome.documents,
+        selectionFallback: outcome.selectionFallback,
+        kind: outcome.triage.kind,
+        confidence: outcome.triage.confidence,
+        language: outcome.triage.language,
+        decision: outcome.decision,
+        duplicateOf: outcome.triage.duplicateOf,
+        reply: outcome.triage.reply,
+      });
+      return 0;
     }
     case "drafts-list": {
       const all = await drafts.list();

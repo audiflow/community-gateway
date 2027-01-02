@@ -65,14 +65,14 @@ A launchd job runs `node mac-triage/src/cli.ts run` every 5 minutes:
 | 1 Lock | `lock.ts` | `run.lock` in the data directory; a second run exits at once |
 | 2 List | `github.ts` `CommunityGitHub` | Newest 200 discussions of `audiflow/community` through `gh api graphql` (JSON on stdin) |
 | 3 Select | `selection.ts` | Skip `ai-triaged`, closed, locked, answered, team-authored or team-replied ones, and ones in retry backoff or past the retry cap |
-| 4 Ground | `grounding.ts` | FR and preset docs from raw.githubusercontent.com (voice commands excluded), cached on disk for an hour, ranked by keyword overlap |
+| 4 Ground | `grounding.ts` | FR and preset docs from raw.githubusercontent.com (voice commands excluded), cached on disk for an hour; a first `claude -p` call picks at most 4 from a table of contents (ids, titles, summaries, headings) |
 | 5 Duplicates | `duplicates.ts` | GraphQL search in the community repository with letters-and-digits terms |
 | 6 Triage | `claude.ts`, `prompt.ts` | `claude -p` without tools, MCP, user settings or customisations, from an empty temp directory, prompt on stdin; output re-validated and sanitised |
 | 7 Decide | `triage-run.ts` | `decideReply`: post now (comment with the AI label, then labels) or draft (file, labels, notification) |
 
-At most 5 Claude calls per run (subscription quota); a failure on one discussion is
-recorded in `failures.json` and retried after a gap, at most 3 times, without the
-processed label. The owner posts or discards drafts with `drafts post|discard <n>`, which
+At most 10 `claude -p` calls per run, two per discussion (selection, then answer), for
+subscription quota; a failure on one discussion is recorded in `failures.json` and
+retried after a gap, at most 3 times, without the processed label. The owner posts or discards drafts with `drafts post|discard <n>`, which
 uses `reviewedComment`. GitHub writes go through the owner's `gh` login rather than the
 Worker's App, so the App's private key stays only in the Worker's secrets (reasons in
 `mac-triage/README.md`).

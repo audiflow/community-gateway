@@ -1,13 +1,28 @@
 import { aiAnswerComment, withDuplicateLink } from "../../src/ai/reply-text.ts";
 import { decideReply, type Triage } from "../../src/ai/triage.ts";
 import type { Triager } from "./claude.ts";
-import { aiAnsweredLabel, kindLabels, maxAttemptsPerDiscussion, processedLabel } from "./config.ts";
+import {
+  aiAnsweredLabel,
+  claudeCallsPerPost,
+  kindLabels,
+  maxAttemptsPerDiscussion,
+  processedLabel,
+} from "./config.ts";
 import type { DraftStore } from "./drafts.ts";
 import { type DuplicateCandidate, findDuplicateCandidates } from "./duplicates.ts";
 import type { FailureStore } from "./failures.ts";
 import type { CommunityGitHub, Discussion } from "./github.ts";
-import { type GroundingSource, selectDocuments } from "./grounding.ts";
-import { errorMessage } from "./json.ts";
+import {
+  type ContentsEntry,
+  documentId,
+  fallbackSelection,
+  fitDocuments,
+  type GroundingDocument,
+  type GroundingSource,
+  maxSelectedDocuments,
+  tableOfContents,
+} from "./grounding.ts";
+import { asRecord, asString, errorMessage, parseJson } from "./json.ts";
 import { draftReadyMessage, gaveUpMessage, type Notifier, notificationTitle } from "./notify.ts";
 import { type SkipReason, selectDiscussions } from "./selection.ts";
 
@@ -25,13 +40,33 @@ export interface RunDependencies {
   log: (event: LogEvent) => void;
 }
 
+/** What the `triage` command needs: reading GitHub and calling Claude, nothing that writes. */
+export type TriageOneDependencies = Pick<
+  RunDependencies,
+  "github" | "triager" | "grounding" | "log"
+>;
+
 export interface RunOptions {
+  /** `claude -p` invocations, not posts; each post uses `claudeCallsPerPost`. */
   maxClaudeCalls: number;
   /** Calls Claude but writes nothing: no comment, label, draft or notification. */
   dryRun: boolean;
 }
 
+/** The outcome of triaging one discussion, before anything is written. */
+export interface TriageOutcome {
+  number: number;
+  /** Ids of the documents whose text the answer call got, in the order they were sent. */
+  documents: string[];
+  /** The selection call failed or named nothing, so the default documents were used. */
+  selectionFallback: boolean;
+  decision: ReturnType<typeof decideReply>;
+  triage: Triage;
+  candidates: DuplicateCandidate[];
+}
+
 export interface RunReport {
+  /** `claude -p` invocations made. */
   claudeCalls: number;
   posted: number[];
   drafted: number[];
@@ -40,7 +75,7 @@ export interface RunReport {
   deferred: number[];
   skipped: { number: number; reason: SkipReason }[];
   /** Dry runs only: what would have happened. */
-  dryRun: { number: number; decision: string; triage: Triage }[];
+  dryRun: Omit<TriageOutcome, "candidates">[];
 }
 
 /**
@@ -71,23 +106,21 @@ export async function runTriage(deps: RunDependencies, options: RunOptions): Pro
   if (selection.candidates.length === 0) return report;
 
   const documents = await deps.grounding.documents();
+  const contents = tableOfContents(documents);
   for (const discussion of selection.candidates) {
-    if (options.maxClaudeCalls <= report.claudeCalls) {
+    // A post is started only when both of its calls fit, so none is left half-triaged.
+    if (options.maxClaudeCalls < report.claudeCalls + claudeCallsPerPost) {
       report.deferred.push(discussion.number);
       continue;
     }
     try {
-      const candidates = await duplicateCandidates(deps, discussion);
-      report.claudeCalls += 1;
-      const triage = await deps.triager.triage({
-        discussion,
-        documents: selectDocuments(documents, `${discussion.title}\n${discussion.body}`),
-        candidates,
-      });
-      const decision = decideReply(triage);
-      deps.log({ event: "triaged", number: discussion.number, kind: triage.kind, decision });
+      // Counted before the calls: a call that fails still used the quota.
+      report.claudeCalls += claudeCallsPerPost;
+      const outcome = await triageDiscussion(deps, discussion, documents, contents);
+      const { triage, decision, candidates } = outcome;
       if (options.dryRun) {
-        report.dryRun.push({ number: discussion.number, decision, triage });
+        const { candidates: _omitted, ...entry } = outcome;
+        report.dryRun.push(entry);
         continue;
       }
       if (decision === "post_now") {
@@ -112,8 +145,103 @@ export async function runTriage(deps: RunDependencies, options: RunOptions): Pro
   return report;
 }
 
+/**
+ * Triages one post the way a run would, with the same two calls, but writes nothing and
+ * ignores labels and skip rules: for checking a prompt or document change against a real
+ * or made-up post (`cli.ts triage <n> --dry-run` or `triage --stdin --dry-run`).
+ */
+export async function triageOne(
+  deps: TriageOneDependencies,
+  discussion: Discussion,
+): Promise<TriageOutcome> {
+  const documents = await deps.grounding.documents();
+  return triageDiscussion(deps, discussion, documents, tableOfContents(documents));
+}
+
+/** Number 0 marks a post that is not on GitHub; no discussion has that number. */
+export const inputPostNumber = 0;
+
+/**
+ * A post given as JSON `{"title": "...", "body": "..."}` (the `triage --stdin` form), as a
+ * discussion that exists nowhere: it is never written anywhere, so it needs no id or URL.
+ * Anything but two strings with a non-empty title is rejected.
+ */
+export function postFromInput(text: string): Discussion {
+  const record = asRecord(parseJson(text));
+  const title = asString(record?.title);
+  const body = asString(record?.body);
+  if (title === undefined || title.trim() === "" || body === undefined) {
+    throw new Error('Input must be JSON {"title": string, "body": string} with a title');
+  }
+  return {
+    id: "",
+    number: inputPostNumber,
+    title,
+    body,
+    url: "",
+    categorySlug: "q-a",
+    createdAt: "",
+    closed: false,
+    locked: false,
+    isAnswered: false,
+    authorLogin: null,
+    authorAssociation: "NONE",
+    labels: [],
+    comments: [],
+  };
+}
+
+/**
+ * The two Claude calls for one post: the first picks documents from the table of
+ * contents, the second answers from their full text. A failed or empty selection is not
+ * worth losing the post over, so it falls back to the default documents and is logged.
+ */
+async function triageDiscussion(
+  deps: TriageOneDependencies,
+  discussion: Discussion,
+  documents: readonly GroundingDocument[],
+  contents: readonly ContentsEntry[],
+): Promise<TriageOutcome> {
+  const candidates = await duplicateCandidates(deps, discussion);
+  let ids: string[] = [];
+  try {
+    ids = await deps.triager.selectDocuments({
+      discussion,
+      contents,
+      maxDocuments: maxSelectedDocuments,
+    });
+  } catch (error) {
+    deps.log({ event: "selection_failed", number: discussion.number, error: errorMessage(error) });
+  }
+  const selectionFallback = ids.length === 0;
+  const selected = fitDocuments(documents, selectionFallback ? fallbackSelection(documents) : ids);
+  const documentIds = selected.map((document) => documentId(document));
+  deps.log({
+    event: "documents_selected",
+    number: discussion.number,
+    documents: documentIds.join(","),
+    fallback: selectionFallback,
+  });
+  const triage = await deps.triager.triage({
+    discussion,
+    contents,
+    documents: selected,
+    candidates,
+  });
+  const decision = decideReply(triage);
+  deps.log({ event: "triaged", number: discussion.number, kind: triage.kind, decision });
+  return {
+    number: discussion.number,
+    documents: documentIds,
+    selectionFallback,
+    decision,
+    triage,
+    candidates,
+  };
+}
+
 async function duplicateCandidates(
-  deps: RunDependencies,
+  deps: TriageOneDependencies,
   discussion: Discussion,
 ): Promise<DuplicateCandidate[]> {
   try {

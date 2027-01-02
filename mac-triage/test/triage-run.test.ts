@@ -3,6 +3,7 @@ import { aiAnswerLabels } from "../../src/ai/reply-text.ts";
 import { confidences, type Triage, triageKinds } from "../../src/ai/triage.ts";
 import {
   aiAnsweredLabel,
+  claudeCallsPerPost,
   dataPaths,
   kindLabels,
   maxAttemptsPerDiscussion,
@@ -11,8 +12,16 @@ import {
 } from "../src/config.ts";
 import { DraftStore } from "../src/drafts.ts";
 import { FailureStore } from "../src/failures.ts";
+import { fallbackDocumentIds } from "../src/grounding.ts";
 import type { TriageInput } from "../src/prompt.ts";
-import { type LogEvent, type RunDependencies, runTriage } from "../src/triage-run.ts";
+import {
+  inputPostNumber,
+  type LogEvent,
+  postFromInput,
+  type RunDependencies,
+  runTriage,
+  triageOne,
+} from "../src/triage-run.ts";
 import {
   discussion,
   FakeGitHub,
@@ -48,7 +57,9 @@ async function setup(answer: (input: TriageInput) => Triage = () => triage()) {
   };
 }
 
-const options = { maxClaudeCalls: 5, dryRun: false };
+const options = { maxClaudeCalls: 10, dryRun: false };
+
+const frUrl = (name: string) => `https://github.com/audiflow/audiflow/blob/main/docs/fr/${name}.md`;
 
 describe("runTriage", () => {
   it("posts a high-confidence usage answer with the AI label, then labels it", async () => {
@@ -89,14 +100,76 @@ describe("runTriage", () => {
     ]);
   });
 
-  it("stops calling Claude at the cap and leaves the rest for the next run", async () => {
+  it("counts both calls of a post against the cap and never starts half a post", async () => {
+    expect(claudeCallsPerPost).toBe(2);
     const { deps } = await setup(() => triage({ kind: "bug_report" }));
     deps.github.discussions = [1, 2, 3, 4].map((number) => discussion({ number }));
-    const report = await runTriage(deps, { ...options, maxClaudeCalls: 2 });
-    expect(report.claudeCalls).toBe(2);
+    const report = await runTriage(deps, { ...options, maxClaudeCalls: 5 });
+    expect(report.claudeCalls).toBe(4);
     expect(report.drafted).toEqual([4, 3]);
     expect(report.deferred).toEqual([2, 1]);
+    expect(deps.triager.selections).toHaveLength(2);
     expect(deps.triager.inputs).toHaveLength(2);
+  });
+
+  it("selects from the table of contents, then answers from the chosen full text", async () => {
+    const { deps, logs } = await setup();
+    const long = "x".repeat(20_000);
+    deps.grounding.docs = [
+      { url: frUrl("01-app-foundation"), title: "FR 01", text: "# FR 01\n\n> Foundation." },
+      {
+        url: frUrl("09-sleep-timer"),
+        title: "FR 09",
+        text: `# FR 09\n\n> Sleep.\n\n## Purpose\n${long}`,
+      },
+    ];
+    deps.triager.select = () => ["audiflow/docs/fr/09-sleep-timer"];
+    deps.github.discussions = [discussion({ title: "テスト" })];
+    await runTriage(deps, options);
+    const [selection] = deps.triager.selections;
+    expect(selection?.contents.map((entry) => entry.id)).toEqual([
+      "audiflow/docs/fr/01-app-foundation",
+      "audiflow/docs/fr/09-sleep-timer",
+    ]);
+    expect(selection?.contents[1]?.headings).toEqual(["## Purpose"]);
+    const [answer] = deps.triager.inputs;
+    expect(answer?.documents.map((d) => d.url)).toEqual([frUrl("09-sleep-timer")]);
+    expect(answer?.documents[0]?.text).toContain(long);
+    expect(answer?.contents).toHaveLength(2);
+    expect(logs).toContainEqual({
+      event: "documents_selected",
+      number: 1,
+      documents: "audiflow/docs/fr/09-sleep-timer",
+      fallback: false,
+    });
+  });
+
+  it.each([
+    [
+      "fails",
+      () => {
+        throw new Error("claude exited 1: overloaded");
+      },
+    ],
+    ["names nothing", () => []],
+  ])("falls back to the overview docs when the selection %s", async (_name, select) => {
+    const { deps, logs } = await setup();
+    deps.grounding.docs = [
+      { url: frUrl("09-sleep-timer"), title: "FR 09", text: "sleep" },
+      { url: frUrl("01-app-foundation"), title: "FR 01", text: "foundation" },
+    ];
+    deps.triager.select = select;
+    deps.github.discussions = [discussion()];
+    const report = await runTriage(deps, options);
+    expect(report.posted).toEqual([1]);
+    expect(report.failed).toEqual([]);
+    expect(deps.triager.inputs[0]?.documents.map((d) => d.url)).toEqual([
+      frUrl("01-app-foundation"),
+    ]);
+    expect(fallbackDocumentIds).toContain("audiflow/docs/fr/01-app-foundation");
+    expect(logs).toContainEqual(
+      expect.objectContaining({ event: "documents_selected", fallback: true }),
+    );
   });
 
   it("makes no Claude call and loads no documents when nothing is new", async () => {
@@ -216,6 +289,37 @@ describe("runTriage", () => {
     const report = await runTriage(deps, options);
     expect(report.posted).toEqual([1]);
     expect(deps.triager.inputs[0]?.candidates).toEqual([]);
+  });
+
+  it("triageOne triages a labelled post or an input post and writes nothing", async () => {
+    const { deps } = await setup();
+    const labelled = discussion({ number: 4, labels: [processedLabel] });
+    deps.github.discussions = [labelled];
+    const outcome = await triageOne(deps, labelled);
+    expect(outcome).toMatchObject({
+      number: 4,
+      documents: ["audiflow/docs/fr/09-sleep-timer"],
+      selectionFallback: false,
+      decision: "post_now",
+    });
+    const input = postFromInput(JSON.stringify({ title: "テスト", body: "スリープタイマー" }));
+    expect(input).toMatchObject({ number: inputPostNumber, title: "テスト", labels: [] });
+    expect((await triageOne(deps, input)).decision).toBe("post_now");
+    expect(deps.triager.selections).toHaveLength(2);
+    expect(deps.github.comments).toEqual([]);
+    expect(deps.github.labels).toEqual([]);
+    expect(await deps.drafts.list()).toEqual([]);
+    expect(await deps.failures.load()).toEqual({});
+    expect(deps.notifier.sent).toEqual([]);
+  });
+
+  it.each([
+    ["not JSON", "テスト"],
+    ["no title", JSON.stringify({ body: "b" })],
+    ["an empty title", JSON.stringify({ title: " ", body: "b" })],
+    ["a non-string body", JSON.stringify({ title: "t", body: 1 })],
+  ])("postFromInput rejects %s", (_name, text) => {
+    expect(() => postFromInput(text)).toThrow(/title/);
   });
 
   it("writes nothing in a dry run", async () => {

@@ -46,6 +46,8 @@ export interface DiscussionSearchHit {
 /** What the script needs from GitHub; tests use a fake. */
 export interface CommunityGitHub {
   listDiscussions(): Promise<readonly Discussion[]>;
+  /** One discussion by number, whatever its state or labels (the `triage` command). */
+  getDiscussion(number: number): Promise<Discussion>;
   /** `terms` must already be letters and digits only (see `searchTerms`). */
   searchDiscussions(
     terms: readonly string[],
@@ -63,17 +65,28 @@ export class GitHubError extends Error {
   }
 }
 
+// Shared by the list and the single-discussion query so both parse into the same shape.
+const discussionFields = `id number title body url createdAt closed locked isAnswered authorAssociation
+        author { login }
+        category { slug }
+        labels(first: 30) { nodes { name } }
+        comments(first: 50) { nodes { authorAssociation author { login } } }`;
+
 const listQuery = `query($owner: String!, $name: String!, $first: Int!, $after: String) {
   repository(owner: $owner, name: $name) {
     discussions(first: $first, after: $after, orderBy: {field: CREATED_AT, direction: DESC}) {
       pageInfo { hasNextPage endCursor }
       nodes {
-        id number title body url createdAt closed locked isAnswered authorAssociation
-        author { login }
-        category { slug }
-        labels(first: 30) { nodes { name } }
-        comments(first: 50) { nodes { authorAssociation author { login } } }
+        ${discussionFields}
       }
+    }
+  }
+}`;
+
+const discussionQuery = `query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    discussion(number: $number) {
+      ${discussionFields}
     }
   }
 }`;
@@ -134,6 +147,17 @@ export class GhCliGitHub implements CommunityGitHub {
       after = cursor;
     }
     return found;
+  }
+
+  async getDiscussion(number: number): Promise<Discussion> {
+    const data = await this.graphql("Get discussion", discussionQuery, {
+      owner: this.repository.owner,
+      name: this.repository.name,
+      number,
+    });
+    const discussion = toDiscussion(asRecord(data.repository)?.discussion);
+    if (!discussion) throw new GitHubError(`Get discussion: #${number} not found`);
+    return discussion;
   }
 
   async searchDiscussions(

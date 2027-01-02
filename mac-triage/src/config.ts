@@ -33,11 +33,19 @@ export const requiredLabels: readonly string[] = [
 ];
 
 /**
- * Claude runs on the owner's subscription, whose quota is shared with their own work. A
- * run every five minutes with at most five calls bounds a burst of posts (or a spam wave)
- * to 60 calls an hour; whatever is left waits for the next run.
+ * Every post costs two `claude -p` invocations: a small one that picks the documents from
+ * the table of contents, then the answer. The per-run cap counts invocations, not posts,
+ * so the number in the config is exactly what reaches the subscription.
  */
-export const defaultMaxClaudeCallsPerRun = 5;
+export const claudeCallsPerPost = 2;
+
+/**
+ * Claude runs on the owner's subscription, whose quota is shared with their own work. A
+ * run every five minutes with at most ten invocations (five posts) bounds a burst of posts
+ * (or a spam wave) to 120 invocations, 60 of them answer calls, an hour; whatever is left
+ * waits for the next run. A post is started only when both of its calls fit the cap.
+ */
+export const defaultMaxClaudeCallsPerRun = 10;
 
 /**
  * A discussion that keeps failing (say, the model always returns an oversized reply) would

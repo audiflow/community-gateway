@@ -153,77 +153,130 @@ function firstHeading(text: string): string | undefined {
   return /^#\s+(.+)$/m.exec(text)?.[1]?.trim();
 }
 
-// Sonnet reads ~3-4 English characters per token; ~60k characters keeps the prompt near
-// 20k tokens, which bounds how much of the owner's subscription quota one post uses.
-export const groundingBudgetChars = 60_000;
-export const perDocumentMaxChars = 16_000;
+/**
+ * A short, readable id for a document, such as "audiflow/docs/fr/09-sleep-timer". It is
+ * derived from the URL rather than stored, so grounding caches written before ids existed
+ * still load, and it is unique because the URL names the repository and the path.
+ */
+export function documentId(document: Pick<GroundingDocument, "url">): string {
+  const match = /^https:\/\/github\.com\/[^/]+\/([^/]+)\/blob\/[^/]+\/(.+?)(?:\.md)?$/.exec(
+    document.url,
+  );
+  return match ? `${match[1]}/${match[2]}` : document.url;
+}
+
+/** One line of the table of contents the selection call reads instead of whole documents. */
+export interface ContentsEntry {
+  id: string;
+  title: string;
+  /** The document's opening paragraph, which in the FR docs is a one-sentence summary. */
+  summary: string;
+  /** Level-two and level-three headings, written with their "##" / "###" marks. */
+  headings: string[];
+}
+
+// The FR docs share the same top-level headings (Purpose, User-visible Behavior, ...), so
+// the opening summary is what tells them apart; a few hundred characters is enough for it.
+export const summaryMaxChars = 300;
+
+export function contentsEntry(document: GroundingDocument): ContentsEntry {
+  const lines = stripFrontmatter(document.text).split(/\r?\n/);
+  const headings: string[] = [];
+  const summary: string[] = [];
+  let inFence = false;
+  let summaryDone = false;
+  for (const line of lines) {
+    // A "#" inside a code block is a shell comment or a sample, not a heading.
+    if (/^\s*(```|~~~)/.test(line)) {
+      inFence = !inFence;
+      if (0 < summary.length) summaryDone = true;
+      continue;
+    }
+    if (inFence) continue;
+    const heading = /^(#{2,3})\s+(.+?)\s*#*\s*$/.exec(line);
+    if (heading) {
+      headings.push(`${heading[1]} ${heading[2]}`);
+      if (0 < summary.length) summaryDone = true;
+      continue;
+    }
+    if (summaryDone || /^#\s/.test(line)) continue;
+    const trimmed = line.replace(/^\s*>\s?/, "").trim();
+    if (trimmed === "") {
+      if (0 < summary.length) summaryDone = true;
+      continue;
+    }
+    summary.push(trimmed);
+  }
+  return {
+    id: documentId(document),
+    title: document.title,
+    summary: summary.join(" ").slice(0, summaryMaxChars),
+    headings,
+  };
+}
+
+export function tableOfContents(documents: readonly GroundingDocument[]): ContentsEntry[] {
+  return documents.map(contentsEntry);
+}
 
 /**
- * Picks the documents most likely to answer the post by simple word overlap, within the
- * budget. Ties keep the configured order, so overview documents early in the list win.
+ * The selection call names at most this many documents. One feature question is answered
+ * by one FR doc; a few more cover posts that touch two features (say, downloads and the
+ * queue) without making the answer prompt much larger than the budget below allows.
  */
-export function selectDocuments(
+export const maxSelectedDocuments = 4;
+
+// Whole FR docs are sent, not excerpts: the largest (04-audio-playback) is ~29k characters
+// and 09-sleep-timer ~15k, so 40k leaves room for the docs to grow before one is cut. The
+// total of 80k characters is ~20-25k tokens at Sonnet's ~3-4 English characters per token:
+// four typical FR docs (~12k each) fit whole, and the largest with three ~16k ones still
+// fits. That bounds how much of the owner's subscription quota one answer call uses.
+export const perDocumentMaxChars = 40_000;
+export const groundingBudgetChars = 80_000;
+
+/**
+ * Used when the selection call fails or names nothing: the app's foundation doc (what the
+ * app is and its main screens) and the preset overview cover the broadest questions, and
+ * the table of contents still tells Claude what else exists.
+ */
+export const fallbackDocumentIds: readonly string[] = [
+  "audiflow/docs/fr/01-app-foundation",
+  "audiflow-preset/docs/overview",
+];
+
+export function fallbackSelection(documents: readonly GroundingDocument[]): string[] {
+  const known = new Set(documents.map(documentId));
+  const ids = fallbackDocumentIds.filter((id) => known.has(id));
+  const first = documents[0];
+  if (ids.length === 0 && first) return [documentId(first)];
+  return ids;
+}
+
+export interface DocumentLimits {
+  perDocumentMaxChars: number;
+  budgetChars: number;
+}
+
+/**
+ * The selected documents in the order Claude ranked them, each cut to the per-document cap.
+ * A document that would go over the total budget is left out (a later, shorter one may
+ * still fit), so the most relevant document is always sent whole.
+ */
+export function fitDocuments(
   documents: readonly GroundingDocument[],
-  query: string,
-  budgetChars: number = groundingBudgetChars,
+  ids: readonly string[],
+  limits: DocumentLimits = { perDocumentMaxChars, budgetChars: groundingBudgetChars },
 ): GroundingDocument[] {
-  const terms = new Set(keywords(query));
-  const scored = documents.map((document, index) => {
-    const words = new Set(keywords(`${document.title}\n${document.text}`));
-    let score = 0;
-    for (const term of terms) if (words.has(term)) score += 1;
-    return { document, index, score };
-  });
-  scored.sort((a, b) => b.score - a.score || a.index - b.index);
+  const byId = new Map(documents.map((document) => [documentId(document), document]));
   const selected: GroundingDocument[] = [];
   let used = 0;
-  for (const { document } of scored) {
-    const text = document.text.slice(0, perDocumentMaxChars);
-    if (budgetChars < used + text.length) continue;
+  for (const id of ids) {
+    const document = byId.get(id);
+    if (!document) continue;
+    const text = document.text.slice(0, limits.perDocumentMaxChars);
+    if (limits.budgetChars < used + text.length) continue;
     selected.push({ ...document, text });
     used += text.length;
   }
   return selected;
-}
-
-const stopWords = new Set([
-  "the",
-  "and",
-  "for",
-  "with",
-  "that",
-  "this",
-  "from",
-  "have",
-  "not",
-  "are",
-  "was",
-  "but",
-  "can",
-  "when",
-  "what",
-  "how",
-  "does",
-  "app",
-  "audiflow",
-  "please",
-  "there",
-  "would",
-]);
-
-/**
- * Lowercase Latin words of three or more letters, and two-character windows of Japanese
- * text, which has no spaces to split on. Good enough to rank a few dozen documents.
- */
-export function keywords(text: string): string[] {
-  const out: string[] = [];
-  for (const word of text.toLowerCase().match(/[a-z0-9]+/g) ?? []) {
-    if (3 <= word.length && !stopWords.has(word)) out.push(word);
-  }
-  for (const run of text.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}ー]+/gu) ??
-    []) {
-    const chars = [...run];
-    for (let i = 0; i + 1 < chars.length; i += 1) out.push(`${chars[i]}${chars[i + 1]}`);
-  }
-  return out;
 }

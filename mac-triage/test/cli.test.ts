@@ -15,6 +15,20 @@ describe("parseArgs", () => {
     });
   });
 
+  it("parses triage only as a dry run", () => {
+    expect(parseArgs(["triage", "4", "--dry-run"]).command).toEqual({
+      name: "triage",
+      source: { kind: "discussion", number: 4 },
+    });
+    expect(parseArgs(["triage", "--stdin", "--dry-run"]).command).toEqual({
+      name: "triage",
+      source: { kind: "stdin" },
+    });
+    expect(() => parseArgs(["triage", "4"])).toThrow("--dry-run");
+    expect(() => parseArgs(["triage", "--stdin"])).toThrow("--dry-run");
+    expect(() => parseArgs(["triage", "4", "--stdin", "--dry-run"])).toThrow();
+  });
+
   it("parses the draft and failure commands", () => {
     expect(parseArgs(["--data-dir", "/tmp/x", "drafts", "list"])).toEqual({
       dataDir: "/tmp/x",
@@ -37,6 +51,11 @@ describe("parseArgs", () => {
 
   it.each([
     [["run", "--max-calls", "0"]],
+    // One post takes two calls, so a cap of one could never triage anything.
+    [["run", "--max-calls", "1"]],
+    [["triage", "--dry-run"]],
+    [["triage", "4", "5", "--dry-run"]],
+    [["triage", "4", "--dry-run", "--post"]],
     [["run", "--max-calls"]],
     [["run", "--force"]],
     [["drafts", "post", "12abc"]],

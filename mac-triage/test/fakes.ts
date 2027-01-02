@@ -3,7 +3,7 @@ import type { Triager } from "../src/claude.ts";
 import type { CommunityGitHub, Discussion, DiscussionSearchHit } from "../src/github.ts";
 import type { GroundingDocument, GroundingSource } from "../src/grounding.ts";
 import type { Notifier } from "../src/notify.ts";
-import type { TriageInput } from "../src/prompt.ts";
+import type { SelectionInput, TriageInput } from "../src/prompt.ts";
 import type { CommandOptions, CommandResult, CommandRunner } from "../src/runner.ts";
 
 export function discussion(overrides: Partial<Discussion> = {}): Discussion {
@@ -71,6 +71,12 @@ export class FakeGitHub implements CommunityGitHub {
     return this.discussions;
   }
 
+  async getDiscussion(number: number): Promise<Discussion> {
+    const found = this.discussions.find((d) => d.number === number);
+    if (!found) throw new Error(`#${number} not found`);
+    return found;
+  }
+
   async searchDiscussions(terms: readonly string[]): Promise<readonly DiscussionSearchHit[]> {
     this.searches.push(terms);
     if (this.searchError) throw this.searchError;
@@ -91,10 +97,19 @@ export class FakeGitHub implements CommunityGitHub {
 
 export class FakeTriager implements Triager {
   readonly inputs: TriageInput[] = [];
+  readonly selections: SelectionInput[] = [];
   private readonly answer: (input: TriageInput) => Triage;
+  /** Picks the first offered document unless a test replaces it. */
+  select: (input: SelectionInput) => string[] = (input) =>
+    input.contents.slice(0, 1).map((entry) => entry.id);
 
   constructor(answer: (input: TriageInput) => Triage) {
     this.answer = answer;
+  }
+
+  async selectDocuments(input: SelectionInput): Promise<string[]> {
+    this.selections.push(input);
+    return this.select(input);
   }
 
   async triage(input: TriageInput): Promise<Triage> {

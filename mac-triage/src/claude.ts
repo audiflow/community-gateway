@@ -4,8 +4,13 @@ import { join } from "node:path";
 import type { Triage } from "../../src/ai/triage.ts";
 import { claudeTimeoutMs } from "./config.ts";
 import {
+  parseSelection,
   parseTriage,
   readClaudeEnvelope,
+  type SelectionInput,
+  selectionPrompt,
+  selectionSchema,
+  selectionSystemPrompt,
   systemPrompt,
   TriageError,
   type TriageInput,
@@ -14,10 +19,20 @@ import {
 } from "./prompt.ts";
 import type { CommandRunner } from "./runner.ts";
 
-/** Classifies a post and writes the reply; tests use a fake instead of Claude. */
+/** Picks the documents, then classifies the post and writes the reply; tests use a fake. */
 export interface Triager {
+  /** Document ids from the table of contents, most relevant first; may be empty. */
+  selectDocuments(input: SelectionInput): Promise<string[]>;
   triage(input: TriageInput): Promise<Triage>;
 }
+
+/** What differs between the two calls; every safety flag is shared. */
+export interface ClaudeTask {
+  schema: Readonly<Record<string, unknown>>;
+  systemPrompt: string;
+}
+
+export const answerTask: ClaudeTask = { schema: triageSchema, systemPrompt };
 
 export const triageModel = "sonnet";
 
@@ -36,11 +51,11 @@ export const triageModel = "sonnet";
  *   answered through a built-in output tool), so 1 would fail every call.
  * - `--effort low`: classification and a short reply need little thinking and quota.
  * - `--output-format json` with `--json-schema`: one result envelope with the structured
- *   output, validated again by `parseTriage`.
- * - `--system-prompt`: replaces Claude Code's own prompt, so the model only triages.
+ *   output, validated again by `parseSelection` or `parseTriage`.
+ * - `--system-prompt`: replaces Claude Code's own prompt, so the model only does its task.
  * The prompt itself goes on stdin, never into argv.
  */
-export function claudeArgs(model: string = triageModel): string[] {
+export function claudeArgs(task: ClaudeTask, model: string = triageModel): string[] {
   return [
     "-p",
     "--model",
@@ -60,9 +75,9 @@ export function claudeArgs(model: string = triageModel): string[] {
     "--output-format",
     "json",
     "--json-schema",
-    JSON.stringify(triageSchema),
+    JSON.stringify(task.schema),
     "--system-prompt",
-    systemPrompt,
+    task.systemPrompt,
   ];
 }
 
@@ -98,12 +113,27 @@ export class ClaudeCliTriager implements Triager {
     this.env = options.env;
   }
 
+  async selectDocuments(input: SelectionInput): Promise<string[]> {
+    const ids = input.contents.map((entry) => entry.id);
+    const output = await this.run(
+      { schema: selectionSchema(ids, input.maxDocuments), systemPrompt: selectionSystemPrompt },
+      selectionPrompt(input),
+    );
+    return parseSelection(output, ids, input.maxDocuments);
+  }
+
   async triage(input: TriageInput): Promise<Triage> {
+    const output = await this.run(answerTask, userPrompt(input));
+    return parseTriage(output, input.candidates);
+  }
+
+  /** One hardened `claude -p` invocation; returns the structured output, unvalidated. */
+  private async run(task: ClaudeTask, prompt: string): Promise<unknown> {
     // An empty working directory: nothing for Claude Code to discover or trust.
     const cwd = await mkdtemp(join(tmpdir(), "audiflow-triage-"));
     try {
-      const result = await this.runner.run(this.claudePath, claudeArgs(), {
-        input: userPrompt(input),
+      const result = await this.runner.run(this.claudePath, claudeArgs(task), {
+        input: prompt,
         cwd,
         env: this.env,
         timeoutMs: claudeTimeoutMs,
@@ -113,7 +143,7 @@ export class ClaudeCliTriager implements Triager {
         const firstLine = result.stderr.trim().split("\n")[0]?.slice(0, 200) ?? "";
         throw new TriageError(`claude exited ${result.exitCode}: ${firstLine}`);
       }
-      return parseTriage(readClaudeEnvelope(result.stdout), input.candidates);
+      return readClaudeEnvelope(result.stdout);
     } finally {
       await rm(cwd, { recursive: true, force: true });
     }

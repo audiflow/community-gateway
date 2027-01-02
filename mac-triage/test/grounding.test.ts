@@ -1,13 +1,19 @@
 import { describe, expect, it } from "vitest";
 import {
+  contentsEntry,
   DiskCachedGrounding,
+  documentId,
   type FetchText,
+  fallbackSelection,
+  fitDocuments,
   fullTtlMs,
+  type GroundingDocument,
+  groundingBudgetChars,
   groundingFiles,
-  keywords,
   partialTtlMs,
-  selectDocuments,
+  perDocumentMaxChars,
   stripFrontmatter,
+  tableOfContents,
 } from "../src/grounding.ts";
 import { useTempDir } from "./temp.ts";
 
@@ -106,22 +112,106 @@ describe("DiskCachedGrounding", () => {
   });
 });
 
-describe("selection helpers", () => {
+describe("stripFrontmatter", () => {
   it("strips kusara frontmatter", () => {
     expect(stripFrontmatter("---\na: b\n---\n# T")).toBe("# T");
     expect(stripFrontmatter("# T")).toBe("# T");
   });
+});
 
-  it("ranks documents by overlap and keeps the budget", () => {
-    const docs = [
-      { url: "a", title: "Stations", text: "station playlist" },
-      { url: "b", title: "Sleep timer", text: "sleep timer fade" },
-    ];
-    expect(selectDocuments(docs, "sleep timer").map((d) => d.url)).toEqual(["b", "a"]);
-    expect(selectDocuments(docs, "sleep timer", 20).map((d) => d.url)).toEqual(["b"]);
+const fr = (name: string, text = "# T\nbody"): GroundingDocument => ({
+  url: `https://github.com/audiflow/audiflow/blob/main/docs/fr/${name}.md`,
+  title: name,
+  text,
+});
+
+describe("documentId", () => {
+  it("names the repository and the path without .md", () => {
+    expect(documentId(fr("09-sleep-timer"))).toBe("audiflow/docs/fr/09-sleep-timer");
+    expect(
+      documentId({ url: "https://github.com/audiflow/audiflow-preset/blob/main/README.md" }),
+    ).toBe("audiflow-preset/README");
+  });
+});
+
+describe("contentsEntry", () => {
+  it("keeps the summary and ## / ### headings, not frontmatter, the title or code", () => {
+    const fence = "`".repeat(3);
+    const text = [
+      "---",
+      "kusara:",
+      "  id: fr-09",
+      "## Not a heading",
+      "---",
+      "# FR 09: Sleep timer",
+      "",
+      "> Ends playback after a chosen condition,",
+      "> with a fade-out.",
+      "",
+      "## Purpose",
+      "",
+      "People fall asleep.",
+      `${fence}bash`,
+      "## shell comment",
+      fence,
+      "### End of episode",
+      "#### Too deep",
+    ].join("\n");
+    expect(contentsEntry(fr("09-sleep-timer", text))).toEqual({
+      id: "audiflow/docs/fr/09-sleep-timer",
+      title: "09-sleep-timer",
+      summary: "Ends playback after a chosen condition, with a fade-out.",
+      headings: ["## Purpose", "### End of episode"],
+    });
   });
 
-  it("splits Japanese into two-character windows", () => {
-    expect(keywords("スリープ")).toEqual(["スリ", "リー", "ープ"]);
+  it("caps the summary and lists every document", () => {
+    const long = fr("01-app-foundation", `# T\n\n${"word ".repeat(200)}\n\n## Purpose`);
+    expect(contentsEntry(long).summary.length).toBe(300);
+    expect(tableOfContents([long, fr("07-stations")]).map((e) => e.id)).toEqual([
+      "audiflow/docs/fr/01-app-foundation",
+      "audiflow/docs/fr/07-stations",
+    ]);
+  });
+});
+
+describe("fitDocuments", () => {
+  const docs = [fr("01-a", "a".repeat(30)), fr("02-b", "b".repeat(50)), fr("03-c", "c".repeat(10))];
+  const ids = (selected: GroundingDocument[]) => selected.map(documentId);
+
+  it("keeps the selected order and skips unknown ids", () => {
+    const selected = fitDocuments(docs, ["audiflow/docs/fr/03-c", "nope", "audiflow/docs/fr/01-a"]);
+    expect(ids(selected)).toEqual(["audiflow/docs/fr/03-c", "audiflow/docs/fr/01-a"]);
+  });
+
+  it("cuts each document to the cap and leaves out what would pass the budget", () => {
+    const all = ["audiflow/docs/fr/01-a", "audiflow/docs/fr/02-b", "audiflow/docs/fr/03-c"];
+    const selected = fitDocuments(docs, all, { perDocumentMaxChars: 40, budgetChars: 75 });
+    expect(ids(selected)).toEqual(["audiflow/docs/fr/01-a", "audiflow/docs/fr/02-b"]);
+    expect(selected.map((d) => d.text.length)).toEqual([30, 40]);
+    const tight = fitDocuments(docs, all, { perDocumentMaxChars: 40, budgetChars: 45 });
+    expect(ids(tight)).toEqual(["audiflow/docs/fr/01-a", "audiflow/docs/fr/03-c"]);
+  });
+
+  it("sends whole FR docs by default: the cap fits the largest, the budget several", () => {
+    const large = fr("04-audio-playback", "x".repeat(29_000));
+    expect(fitDocuments([large], [documentId(large)])[0]?.text).toHaveLength(29_000);
+    expect(perDocumentMaxChars * 2).toBeLessThanOrEqual(groundingBudgetChars);
+  });
+});
+
+describe("fallbackSelection", () => {
+  it("uses the overview docs that are loaded, else the first document", () => {
+    const preset = {
+      url: "https://github.com/audiflow/audiflow-preset/blob/main/docs/overview.md",
+      title: "Overview",
+      text: "",
+    };
+    expect(fallbackSelection([fr("09-sleep-timer"), fr("01-app-foundation"), preset])).toEqual([
+      "audiflow/docs/fr/01-app-foundation",
+      "audiflow-preset/docs/overview",
+    ]);
+    expect(fallbackSelection([fr("09-sleep-timer")])).toEqual(["audiflow/docs/fr/09-sleep-timer"]);
+    expect(fallbackSelection([])).toEqual([]);
   });
 });

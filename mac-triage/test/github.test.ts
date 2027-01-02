@@ -70,6 +70,18 @@ describe("GhCliGitHub", () => {
     expect(body(runner.calls[1] ?? { options: {} }).variables.after).toBe("c1");
   });
 
+  it("gets one discussion by number and fails when it does not exist", async () => {
+    let node: unknown = discussionNode;
+    const runner = new FakeRunner(() =>
+      ok(JSON.stringify({ data: { repository: { discussion: node } } })),
+    );
+    const github = new GhCliGitHub(runner, communityRepository);
+    expect(await github.getDiscussion(1)).toMatchObject({ number: 1, labels: ["kind:other"] });
+    expect(body(runner.calls[0] ?? { options: {} }).variables.number).toBe(1);
+    node = null;
+    await expect(github.getDiscussion(99)).rejects.toThrow("#99 not found");
+  });
+
   it("refuses labels that do not exist instead of creating them", async () => {
     const runner = new FakeRunner(() =>
       ok(
